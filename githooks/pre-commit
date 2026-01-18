@@ -1,0 +1,60 @@
+#!/bin/sh
+set -eu
+
+die() {
+  echo "Error: $*" >&2
+  exit 1
+}
+
+git rev-parse --git-dir >/dev/null 2>&1 || die "not a Git repository"
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root" || die "cannot cd to repo root"
+
+[ -f ".clang-format" ] || die ".clang-format not found at repository root"
+command -v clang-format >/dev/null 2>&1 || die "clang-format not found in PATH"
+
+tmp_bad="$(mktemp -t precommit-bad.XXXXXX)"
+tmp_in="$(mktemp -t precommit-in.XXXXXX)"
+tmp_out="$(mktemp -t precommit-out.XXXXXX)"
+trap 'rm -f "$tmp_bad" "$tmp_in" "$tmp_out"' EXIT INT HUP TERM
+
+# Newline-delimited list of staged, newly added files.
+# (Avoids NUL + read -d, which dash doesn't support.)
+git diff --cached --name-only --diff-filter=A |
+while IFS= read -r path; do
+  [ -n "$path" ] || continue
+
+  case "$path" in
+    *.c|*.cc|*.cpp|*.cxx|*.h|*.hh|*.hpp|*.hxx) ;;
+    *) continue ;;
+  esac
+
+  # Get staged blob into temp file
+  if ! git show ":$path" >"$tmp_in" 2>/dev/null; then
+    echo "$path" >>"$tmp_bad"
+    continue
+  fi
+
+  # Format staged blob into temp file
+  if ! clang-format --style=file "$tmp_in" >"$tmp_out" 2>/dev/null; then
+    echo "$path" >>"$tmp_bad"
+    continue
+  fi
+
+  # Compare
+  if ! cmp -s "$tmp_in" "$tmp_out"; then
+    echo "$path" >>"$tmp_bad"
+  fi
+done
+
+if [ -s "$tmp_bad" ]; then
+  echo "Commit rejected: these newly added C/C++ files are not formatted per .clang-format:" >&2
+  sed 's/^/  /' "$tmp_bad" >&2
+  echo >&2
+  echo "Fix:" >&2
+  echo "  clang-format -i --style=file <files...> && git add <files...>" >&2
+  exit 1
+fi
+
+exit 0

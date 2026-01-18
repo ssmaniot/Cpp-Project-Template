@@ -1,0 +1,8 @@
+# Folders
+build/*
+.cache/*
+data/*
+
+# Files
+compile_commands.json
+main
